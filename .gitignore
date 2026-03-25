@@ -1,0 +1,27 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+htmlcov/
+.coverage
+*.so
+.DS_Store
+
+# Local AI / agent tooling
+.claude/
+.codex/
+.cursor/
+.aider*
+.roo/
+.windsurf/
+WORKLOG.md
+handoff.md
