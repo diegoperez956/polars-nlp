@@ -4,17 +4,19 @@ This document describes the current architecture of `polars-nlp`.
 
 ## Overview
 
-The system turns constrained analytical English into executable Polars queries.
+The system turns constrained analytical English into executable Polars queries and wraps that engine in conversational interfaces.
 
 ```text
 User Input
+  -> DatasetContext.from_csv() / from_dataframe()
+  -> SchemaInfo.from_dataframe()
   -> normalize()
   -> Lark grammar parse
   -> QueryTransformer
   -> QueryPlan IR
   -> compile_plan()
   -> execute()
-  -> Rich terminal output
+  -> DataChatSession / CLI / dashboard output
 ```
 
 ## Major Components
@@ -40,11 +42,24 @@ Responsibilities:
 - inspect DataFrame schema metadata
 - resolve user-provided column references against real columns
 - provide fuzzy matching and ambiguity handling
+- infer semantic roles such as `location`, `money`, `age`, and `event_time`
+- map bare string values back to likely columns
 
 Important files:
 
 - `metadata.py`
 - `resolver.py`
+
+### `data/`
+
+Responsibilities:
+
+- load external CSV files with Polars
+- build a `DatasetContext` containing the DataFrame and profiled schema
+
+Important files:
+
+- `context.py`
 
 ### `ir/`
 
@@ -84,6 +99,29 @@ Important files:
 - `engine.py`
 - `formatter.py`
 
+### `service/`
+
+Responsibilities:
+
+- expose a backend-friendly conversational session API
+- manage refinement state independently of any one interface
+- generate user-facing answers plus JSON-friendly preview rows
+
+Important files:
+
+- `chat.py`
+
+### `web/`
+
+Responsibilities:
+
+- provide a lightweight browser dashboard for demos
+- reuse `DataChatSession` instead of introducing a second execution path
+
+Important files:
+
+- `server.py`
+
 ### `demo/`
 
 Responsibilities:
@@ -109,9 +147,9 @@ All interesting behavior should flow through the IR. That keeps the system:
 - inspectable
 - easy to reason about
 
-### Explainability Is A Feature
+### Explainability Is Optional But Preserved
 
-The CLI intentionally shows:
+The default experience is conversational, but the audit path is still available through `--verbose` or the service payload:
 
 - what the system thinks the user meant
 - which columns were resolved
@@ -122,7 +160,7 @@ The CLI intentionally shows:
 
 Good next extension points:
 
-- file-backed dataset loading
+- backend adapters around `DataChatSession`
 - more precise string-value inference
 - expanded boolean logic
 - additional aggregation/query patterns
@@ -146,6 +184,8 @@ The main architectural risks are:
 ## Related Docs
 
 - [README](../README.md)
+- [BACKEND_INTEGRATION](./BACKEND_INTEGRATION.md)
 - [CONTRIBUTING](../CONTRIBUTING.md)
+- [HANDOFF](./HANDOFF.md)
 - [TODO](../TODO.md)
 - [AGENTS](../AGENTS.md)

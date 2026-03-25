@@ -61,6 +61,9 @@ class QueryTransformer(Transformer):  # type: ignore[type-arg]
     def _resolve(self, text: str) -> ColumnRef:
         return resolve_column(text, self.schema)
 
+    def _from_meta(self, name: str, original_text: str, confidence: float) -> ColumnRef:
+        return ColumnRef(name=name, original_text=original_text, confidence=confidence)
+
     # ── Terminals ────────────────────────────────────────────────────
 
     def COL_WORD(self, token: Token) -> str:
@@ -187,11 +190,13 @@ class QueryTransformer(Transformer):  # type: ignore[type-arg]
         )
 
     def _first_string_col(self) -> ColumnRef:
-        import polars as pl
+        match = self.schema.best_string_column(
+            preferred_roles=("category", "location"),
+            exclude_roles=("person_name",),
+        )
+        if match is not None:
+            return self._from_meta(match.name, "(inferred)", 0.78)
 
-        for c in self.schema.columns:
-            if c.dtype == pl.String:
-                return ColumnRef(name=c.name, original_text="(inferred)", confidence=0.7)
         first = self.schema.column_names[0]
         return ColumnRef(name=first, original_text="(inferred)", confidence=0.5)
 
@@ -220,25 +225,17 @@ class QueryTransformer(Transformer):  # type: ignore[type-arg]
 
     def _infer_string_column(self, value: str) -> ColumnRef:
         """Infer which string column a value likely belongs to."""
-        import polars as pl
+        match = self.schema.match_value_to_column(value)
+        if match is not None:
+            return self._from_meta(match.name, value, 0.9)
 
-        for col_meta in self.schema.columns:
-            if col_meta.dtype == pl.String:
-                # Could check actual data, but for now just return the first string col
-                # that isn't a name column if we have ethnicity/city type columns
-                pass
-        # Heuristic: prefer non-name string columns (ethnicity, city)
-        string_cols = [
-            c.name
-            for c in self.schema.columns
-            if c.dtype == pl.String and "name" not in c.name.lower()
-        ]
-        if string_cols:
-            return ColumnRef(name=string_cols[0], original_text=value, confidence=0.7)
-        # Fallback to any string column
-        all_string = [c.name for c in self.schema.columns if c.dtype == pl.String]
-        if all_string:
-            return ColumnRef(name=all_string[0], original_text=value, confidence=0.5)
+        fallback = self.schema.best_string_column(
+            preferred_roles=("category",),
+            exclude_roles=("person_name",),
+        )
+        if fallback is not None:
+            return self._from_meta(fallback.name, value, 0.68)
+
         raise ValueError(f"No string column found to match value '{value}'")
 
     # ── Top / Bottom / Head / Tail ───────────────────────────────────
@@ -379,13 +376,23 @@ class QueryTransformer(Transformer):  # type: ignore[type-arg]
     def location_filter(self, items: list[Any]) -> Filter:
         """'in New York', 'from Houston'."""
         val = items[0]
-        col = self._infer_location_column()
+        matched = self.schema.match_value_to_column(str(val.value), preferred_roles=("location",))
+        col = (
+            self._from_meta(matched.name, str(val.value), 0.92)
+            if matched is not None
+            else self._infer_location_column()
+        )
         return Filter(column=col, op=FilterOp.EQ, value=val)
 
     def negation_location_filter(self, items: list[Any]) -> Filter:
         """'not_from New York', 'not_in Houston'."""
         val = items[0]
-        col = self._infer_location_column()
+        matched = self.schema.match_value_to_column(str(val.value), preferred_roles=("location",))
+        col = (
+            self._from_meta(matched.name, str(val.value), 0.92)
+            if matched is not None
+            else self._infer_location_column()
+        )
         return Filter(column=col, op=FilterOp.NE, value=val)
 
     def born_after_filter(self, items: list[Any]) -> Filter:
@@ -459,32 +466,32 @@ class QueryTransformer(Transformer):  # type: ignore[type-arg]
     def _infer_sort_column(self, superlative: str) -> ColumnRef:
         age_hints = {"oldest", "youngest"}
         if superlative in age_hints:
-            for name in self.schema.column_names:
-                if "age" in name.lower():
-                    return ColumnRef(name=name, original_text=superlative, confidence=0.9)
-            date_cols = self.schema.date_columns()
-            if date_cols:
-                return ColumnRef(name=date_cols[0], original_text=superlative, confidence=0.8)
+            age_col = self.schema.best_numeric_column(preferred_roles=("age",))
+            if age_col is not None:
+                return self._from_meta(age_col.name, superlative, 0.92)
+            date_col = self.schema.best_temporal_column(preferred_roles=("birth_date",))
+            if date_col is not None:
+                return self._from_meta(date_col.name, superlative, 0.82)
 
         wealth_hints = {"richest", "poorest"}
         if superlative in wealth_hints:
-            for name in self.schema.column_names:
-                if "salary" in name.lower() or "income" in name.lower() or "wage" in name.lower():
-                    return ColumnRef(name=name, original_text=superlative, confidence=0.9)
+            money_col = self.schema.best_numeric_column(preferred_roles=("money",))
+            if money_col is not None:
+                return self._from_meta(money_col.name, superlative, 0.92)
 
         return self._first_numeric_col()
 
     def _first_numeric_col(self) -> ColumnRef:
-        nums = self.schema.numeric_columns()
-        if nums:
-            return ColumnRef(name=nums[0], original_text="(inferred)", confidence=0.7)
+        numeric = self.schema.best_numeric_column(preferred_roles=("measure",))
+        if numeric is not None:
+            return self._from_meta(numeric.name, "(inferred)", 0.76)
         name = self.schema.column_names[0]
         return ColumnRef(name=name, original_text="(inferred)", confidence=0.5)
 
     def _resolve_date_col(self) -> ColumnRef:
-        date_cols = self.schema.date_columns()
-        if date_cols:
-            return ColumnRef(name=date_cols[0], original_text="(date column)", confidence=0.9)
+        date_col = self.schema.best_temporal_column(preferred_roles=("event_time", "birth_date"))
+        if date_col is not None:
+            return self._from_meta(date_col.name, "(date column)", 0.9)
         for name in self.schema.column_names:
             if "date" in name.lower():
                 return ColumnRef(name=name, original_text="(date column)", confidence=0.8)
@@ -493,29 +500,33 @@ class QueryTransformer(Transformer):  # type: ignore[type-arg]
     def _infer_column_from_value(self, val: LiteralValue) -> ColumnRef:
         """Infer column from value type: numeric → first numeric col, date → first date col."""
         if val.inferred_type in ("int", "float"):
+            age_col = self.schema.best_numeric_column(preferred_roles=("age",))
+            if age_col is not None:
+                return self._from_meta(age_col.name, "(inferred)", 0.84)
             return self._first_numeric_col()
         if val.inferred_type == "date":
             return self._resolve_date_col()
+        matched = self.schema.match_value_to_column(str(val.value))
+        if matched is not None:
+            return self._from_meta(matched.name, str(val.value), 0.88)
         return self._infer_location_column()
 
     def _infer_location_column(self) -> ColumnRef:
         """Infer a location/category string column (prefer 'city', 'state', etc.)."""
-        import polars as pl
+        location_col = self.schema.best_string_column(
+            preferred_roles=("location",),
+            exclude_roles=("person_name",),
+        )
+        if location_col is not None:
+            return self._from_meta(location_col.name, "(location)", 0.9)
 
-        location_hints = {"city", "state", "country", "location", "region", "area"}
-        for col_meta in self.schema.columns:
-            if col_meta.dtype == pl.String and col_meta.name.lower() in location_hints:
-                return ColumnRef(name=col_meta.name, original_text="(location)", confidence=0.9)
+        fallback = self.schema.best_string_column(
+            preferred_roles=("category",),
+            exclude_roles=("person_name",),
+        )
+        if fallback is not None:
+            return self._from_meta(fallback.name, "(inferred)", 0.68)
 
-        # Fallback: any non-name string column
-        for col_meta in self.schema.columns:
-            if col_meta.dtype == pl.String and "name" not in col_meta.name.lower():
-                return ColumnRef(name=col_meta.name, original_text="(inferred)", confidence=0.7)
-
-        # Last resort
-        for col_meta in self.schema.columns:
-            if col_meta.dtype == pl.String:
-                return ColumnRef(name=col_meta.name, original_text="(inferred)", confidence=0.5)
         raise ValueError("No string column found for location filter")
 
     def _coerce_date_value(self, val: LiteralValue) -> LiteralValue:

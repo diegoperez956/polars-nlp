@@ -4,9 +4,9 @@
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-`polars-nlp` is a terminal-first, schema-aware natural language compiler for Polars DataFrames.
+`polars-nlp` is a schema-aware conversational analytics layer for Polars DataFrames and CSVs.
 
-The project is intentionally narrow: it parses constrained analytical English into an auditable intermediate representation, compiles that plan into Polars operations, executes it locally, and shows the user exactly what happened.
+The project is intentionally narrow: it parses constrained analytical English into an auditable intermediate representation, compiles that plan into Polars operations, executes it locally, and can answer in a conversational style without requiring an external model.
 
 There is no runtime LLM dependency.
 
@@ -25,7 +25,7 @@ This project takes the opposite approach:
 
 ## Current Status
 
-This repository is currently an MVP with conversational query expansion and compound boolean filters.
+This repository now supports conversational querying over the bundled demo dataset or arbitrary CSV files, with a reusable service API and a lightweight browser dashboard.
 
 What works well today:
 
@@ -37,20 +37,17 @@ What works well today:
 - boolean filters such as `in New York and over 30`
 - filtered aggregations such as `average salary for Hispanic in Houston over 30`
 - session refinement with `now ...`
+- CSV loading with schema/value profiling
+- conversational answers by default, with audit output behind `--verbose`
+- a small HTML chat dashboard for demos
 
 ## Example
 
 ```bash
-polars-nlp query "average salary for Hispanic in Houston over 30"
+polars-nlp query --csv sales.csv "average annual revenue for west"
 ```
 
-The CLI prints:
-
-- interpreted intent
-- resolved schema entities
-- generated plan / IR
-- generated Polars code
-- result preview
+The CLI answers conversationally by default and shows a small preview table. Add `--verbose` when you want the resolved schema entities, IR, and generated Polars code.
 
 ## Quick Start
 
@@ -66,15 +63,31 @@ cd polars-nlp
 
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e .[dev]
+pip install -e '.[dev]'
 ```
 
 ### Run the CLI
 
 ```bash
 polars-nlp query "average age by ethnicity"
-polars-nlp repl
+polars-nlp query --csv ./data/sales.csv "average annual revenue for west"
+polars-nlp repl --csv ./data/sales.csv
+polars-nlp dashboard --csv ./data/sales.csv
 ```
+
+### Embed In A Backend
+
+```python
+from polars_nlp import DataChatSession
+
+session = DataChatSession.from_csv("sales.csv")
+response = session.ask("average annual revenue for west")
+
+print(response.message)
+print(response.preview_rows)
+```
+
+`DataChatSession` is the backend-friendly layer. It keeps conversational session state for refinements like `now only rows after 2024-01-01` and returns JSON-friendly preview rows you can hand to any web framework.
 
 ### Run Quality Checks
 
@@ -112,13 +125,15 @@ High-level execution flow:
 
 ```text
 User Input
+  -> DatasetContext (CSV/DataFrame loading)
+  -> SchemaInfo profiling
   -> Normalizer
   -> Lark Parser
-  -> Schema Resolver
+  -> Schema Resolver + value inference
   -> IR (QueryPlan)
   -> Polars Compiler + Code Printer
   -> Executor
-  -> Rich Terminal Output
+  -> DataChatSession / CLI / dashboard
 ```
 
 Key design decisions:
@@ -135,11 +150,14 @@ For a deeper system walkthrough, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 ```text
 src/polars_nlp/
   cli.py                Typer CLI entrypoints
+  data/                 CSV loading and dataset context
   parser/               Normalization, grammar, parse-tree transformation
   schema/               Schema metadata and column resolution
   ir/                   Intermediate representation and serialization
   compiler/             IR -> Polars LazyFrame + code printer
   executor/             Query execution and result packaging
+  service/              Backend-friendly chat/session API
+  web/                  Lightweight browser dashboard
   demo/                 Bundled demo dataset
 
 tests/
@@ -193,7 +211,8 @@ Current constraints are intentional or still open:
 - no parentheses in boolean filter expressions
 - no explicit grouped `not (...)` logic
 - some bare string-value inference is still heuristic
-- no external dataset loading yet beyond the demo DataFrame
+- projection semantics for free-form questions are still intentionally narrow
+- value inference is heuristic and strongest when categories or locations are visible in the CSV
 
 ## Roadmap
 
@@ -201,7 +220,7 @@ Near-term priorities:
 
 - improve string-value inference
 - add friendlier parse errors for unsupported phrasing
-- support file-backed datasets
+- broaden projection semantics so questions like `what cities do we have?` can return a better targeted result
 - expand contributor docs and examples
 
 See [TODO.md](TODO.md) for the current working plan.
